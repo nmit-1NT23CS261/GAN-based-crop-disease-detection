@@ -3,10 +3,16 @@ import torch.nn as nn
 import torch.optim as optim
 from torchvision import datasets, transforms
 from torch.utils.data import DataLoader
-from sklearn.metrics import accuracy_score
-from sklearn.metrics import precision_score
-from sklearn.metrics import recall_score
-from sklearn.metrics import f1_score
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    confusion_matrix,
+    classification_report
+)
+import seaborn as sns
+import matplotlib.pyplot as plt
 import os
 
 # ================= DEVICE =================
@@ -14,14 +20,14 @@ import os
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print("Using device:", device)
 
-# ================= IMAGE TRANSFORMS =================
+# ================= TRANSFORMS =================
 
 transform = transforms.Compose([
     transforms.Resize((128, 128)),
     transforms.ToTensor(),
 ])
 
-# ================= LOAD DATASET =================
+# ================= DATASET =================
 
 train_dataset = datasets.ImageFolder(
     "dataset/train",
@@ -105,10 +111,7 @@ for epoch in range(epochs):
 
         outputs = model(images)
 
-        loss = criterion(
-            outputs,
-            labels
-        )
+        loss = criterion(outputs, labels)
 
         optimizer.zero_grad()
         loss.backward()
@@ -136,25 +139,14 @@ with torch.no_grad():
 
         outputs = model(images)
 
-        _, predicted = torch.max(
-            outputs,
-            1
-        )
+        _, predicted = torch.max(outputs, 1)
 
-        y_true.extend(
-            labels.numpy()
-        )
+        y_true.extend(labels.numpy())
+        y_pred.extend(predicted.cpu().numpy())
 
-        y_pred.extend(
-            predicted.cpu().numpy()
-        )
+# ================= PERFORMANCE METRICS =================
 
-# ================= METRICS =================
-
-accuracy = accuracy_score(
-    y_true,
-    y_pred
-)
+accuracy = accuracy_score(y_true, y_pred)
 
 precision = precision_score(
     y_true,
@@ -179,34 +171,58 @@ f1 = f1_score(
 
 print("\n===== PERFORMANCE METRICS =====")
 
-print(
-    f"Accuracy : {accuracy*100:.2f}%"
-)
+print(f"Accuracy : {accuracy*100:.2f}%")
+print(f"Precision: {precision*100:.2f}%")
+print(f"Recall   : {recall*100:.2f}%")
+print(f"F1-Score : {f1*100:.2f}%")
+
+# ================= CLASSIFICATION REPORT =================
+
+print("\n===== CLASSIFICATION REPORT =====")
 
 print(
-    f"Precision: {precision*100:.2f}%"
+    classification_report(
+        y_true,
+        y_pred,
+        target_names=class_names,
+        zero_division=0
+    )
 )
 
-print(
-    f"Recall   : {recall*100:.2f}%"
+# ================= CONFUSION MATRIX =================
+
+cm = confusion_matrix(y_true, y_pred)
+
+print("\n===== CONFUSION MATRIX =====")
+print(cm)
+
+# ================= CONFUSION MATRIX HEATMAP =================
+
+plt.figure(figsize=(7, 6))
+
+sns.heatmap(
+    cm,
+    annot=True,
+    fmt="d",
+    cmap="Blues",
+    xticklabels=class_names,
+    yticklabels=class_names
 )
 
-print(
-    f"F1-Score : {f1*100:.2f}%"
-)
+plt.xlabel("Predicted Class")
+plt.ylabel("Actual Class")
+plt.title("Confusion Matrix")
+
+plt.tight_layout()
+plt.show()
 
 # ================= SAVE MODEL =================
 
-os.makedirs(
-    "model",
-    exist_ok=True
-)
+os.makedirs("model", exist_ok=True)
 
 torch.save(
     model.state_dict(),
     "model/saved_model.pt"
 )
 
-print(
-    "\nModel training complete and saved!"
-)
+print("\nModel training complete and saved!")
