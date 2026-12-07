@@ -10,6 +10,12 @@ import gc
 import traceback
 
 from huggingface_hub import hf_hub_download
+# ================= CPU OPTIMIZATION =================
+
+torch.set_num_threads(1)
+torch.set_num_interop_threads(1)
+
+print("PyTorch CPU threads optimized", flush=True)
 
 
 app = Flask(__name__)
