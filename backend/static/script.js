@@ -9,22 +9,52 @@ function detectDisease() {
         return;
     }
 
+    // Check file size (maximum 15 MB)
+    const maxSize = 15 * 1024 * 1024;
+
+    if (file.size > maxSize) {
+        alert("Image is too large. Please select an image smaller than 15 MB.");
+        return;
+    }
+
     let formData = new FormData();
 
     formData.append("file", file);
+
+    // Display processing message
+    document.getElementById("result").innerHTML =
+        "<p>Analyzing image... Please wait.</p>";
 
     fetch("/predict", {
         method: "POST",
         body: formData
     })
 
-    .then(response => response.json())
+    .then(async response => {
+
+        let data;
+
+        try {
+            data = await response.json();
+        } catch (error) {
+            throw new Error(
+                "The server returned an invalid response. Please try again."
+            );
+        }
+
+        if (!response.ok) {
+            throw new Error(
+                data.error || "Prediction request failed. HTTP status: " + response.status
+            );
+        }
+
+        return data;
+    })
 
     .then(data => {
 
         if (data.error) {
-            alert(data.error);
-            return;
+            throw new Error(data.error);
         }
 
         // ================= SHOW PREDICTION =================
@@ -42,23 +72,48 @@ function detectDisease() {
 
     .catch(error => {
 
-        console.error("Error:", error);
+        console.error("Prediction Error:", error);
 
-        alert("Prediction failed");
+        document.getElementById("result").innerHTML = "";
+
+        alert(error.message || "Prediction failed. Please try again.");
     });
 }
 
+
 function generateImage() {
+
+    // Display processing message
+    document.getElementById("ganResult").innerHTML =
+        "<p>Generating synthetic image... Please wait.</p>";
 
     fetch("/generate")
 
-    .then(response => response.json())
+    .then(async response => {
+
+        let data;
+
+        try {
+            data = await response.json();
+        } catch (error) {
+            throw new Error(
+                "The server returned an invalid response."
+            );
+        }
+
+        if (!response.ok) {
+            throw new Error(
+                data.error || "Image generation failed. HTTP status: " + response.status
+            );
+        }
+
+        return data;
+    })
 
     .then(data => {
 
         if (data.error) {
-            alert(data.error);
-            return;
+            throw new Error(data.error);
         }
 
         // ================= SHOW GENERATED IMAGE =================
@@ -79,8 +134,10 @@ function generateImage() {
 
     .catch(error => {
 
-        console.error("Error:", error);
+        console.error("Generation Error:", error);
 
-        alert("Generation failed");
+        document.getElementById("ganResult").innerHTML = "";
+
+        alert(error.message || "Generation failed. Please try again.");
     });
 }

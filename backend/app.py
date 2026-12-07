@@ -7,10 +7,17 @@ import os
 import uuid
 import json
 import gc
+import traceback
 
 from huggingface_hub import hf_hub_download
 
+
 app = Flask(__name__)
+
+# ================= UPLOAD SETTINGS =================
+
+app.config['MAX_CONTENT_LENGTH'] = 15 * 1024 * 1024  # 15 MB
+
 
 # ================= DEVICE =================
 
@@ -18,16 +25,19 @@ device = torch.device(
     "cuda" if torch.cuda.is_available() else "cpu"
 )
 
-print("Using device:", device)
+print("Using device:", device, flush=True)
+
 
 # ================= STORE LAST PREDICTION =================
 
 last_prediction = None
 
+
 # ================= GAN SETTINGS =================
 
 nz = 100
 ngf = 64
+
 
 # ================= CNN CLASSIFIER =================
 
@@ -218,7 +228,10 @@ model_folder = os.path.join(
     "model"
 )
 
-print(f"Looking for models in: {model_folder}")
+print(
+    f"Looking for models in: {model_folder}",
+    flush=True
+)
 
 
 # ================= DOWNLOAD MODELS FROM HUGGING FACE =================
@@ -238,7 +251,10 @@ model_files = [
 
 for filename in model_files:
 
-    print(f"Downloading {filename} from Hugging Face...")
+    print(
+        f"Downloading {filename} from Hugging Face...",
+        flush=True
+    )
 
     hf_hub_download(
         repo_id=HF_REPO_ID,
@@ -246,7 +262,10 @@ for filename in model_files:
         local_dir=model_folder
     )
 
-print("All model files downloaded successfully!")
+print(
+    "All model files downloaded successfully!",
+    flush=True
+)
 
 
 # ================= LOAD CLASS NAMES =================
@@ -264,7 +283,10 @@ class_names = {
     int(k): v for k, v in class_names.items()
 }
 
-print("Class Names Loaded Successfully!")
+print(
+    "Class Names Loaded Successfully!",
+    flush=True
+)
 
 
 # ================= LOAD CNN MODEL =================
@@ -285,7 +307,10 @@ cnn_model.load_state_dict(
 
 cnn_model.eval()
 
-print("CNN Model Loaded Successfully!")
+print(
+    "CNN Model Loaded Successfully!",
+    flush=True
+)
 
 
 # ================= LAZY LOAD GAN MODELS =================
@@ -324,7 +349,10 @@ def load_gan_model(disease):
         )
 
     # Reuse the currently loaded model
-    if gan_model is not None and loaded_gan_disease == disease:
+    if (
+        gan_model is not None
+        and loaded_gan_disease == disease
+    ):
 
         return gan_model
 
@@ -366,7 +394,10 @@ def load_gan_model(disease):
             )
         )
 
-        print(f"Loaded NEW GAN for {disease}")
+        print(
+            f"Loaded NEW GAN for {disease}",
+            flush=True
+        )
 
     except Exception as new_error:
 
@@ -396,7 +427,10 @@ def load_gan_model(disease):
                 )
             )
 
-            print(f"Loaded OLD GAN for {disease}")
+            print(
+                f"Loaded OLD GAN for {disease}",
+                flush=True
+            )
 
         except Exception as old_error:
 
@@ -418,7 +452,6 @@ def load_gan_model(disease):
 # ================= HOME ROUTE =================
 
 @app.route('/')
-
 def home():
 
     return render_template('index.html')
@@ -427,7 +460,6 @@ def home():
 # ================= PREDICT ROUTE =================
 
 @app.route('/predict', methods=['POST'])
-
 def predict():
 
     global last_prediction
@@ -436,19 +468,42 @@ def predict():
 
         return jsonify({
             'error': 'No file uploaded'
-        })
+        }), 400
 
     file = request.files['file']
 
+    if not file or file.filename == '':
+
+        return jsonify({
+            'error': 'Please select an image'
+        }), 400
+
     try:
 
-        image = Image.open(file).convert('RGB')
+        print(
+            "Prediction request received",
+            flush=True
+        )
 
+        # Read and validate uploaded image
+        image = Image.open(file.stream)
+
+        image.load()
+
+        image = image.convert('RGB')
+
+        print(
+            f"Image loaded successfully: {image.size}",
+            flush=True
+        )
+
+        # Preprocess image
         image_tensor = transform(image)\
             .unsqueeze(0)\
             .to(device)
 
-        with torch.no_grad():
+        # Perform CNN prediction
+        with torch.inference_mode():
 
             output = cnn_model(image_tensor)
 
@@ -473,24 +528,53 @@ def predict():
 
         last_prediction = prediction
 
+        print(
+            f"Prediction successful: {prediction}, "
+            f"Confidence: {confidence_score}%",
+            flush=True
+        )
+
         return jsonify({
 
             'prediction': prediction,
 
             'confidence': confidence_score
-        })
+
+        }), 200
 
     except Exception as e:
 
+        print(
+            "PREDICTION ERROR:",
+            str(e),
+            flush=True
+        )
+
+        traceback.print_exc()
+
         return jsonify({
+
             'error': str(e)
-        })
+
+        }), 500
+
+
+# ================= UPLOAD SIZE ERROR HANDLER =================
+
+@app.errorhandler(413)
+def file_too_large(error):
+
+    return jsonify({
+
+        'error':
+        'Image is too large. Please upload an image smaller than 15 MB.'
+
+    }), 413
 
 
 # ================= GENERATE ROUTE =================
 
 @app.route('/generate', methods=['GET'])
-
 def generate():
 
     global last_prediction
@@ -498,7 +582,9 @@ def generate():
     if last_prediction is None:
 
         return jsonify({
+
             'error': 'Predict disease first'
+
         })
 
     try:
@@ -546,15 +632,24 @@ def generate():
             )
 
         return jsonify({
+
             'generated_image': web_path
+
         })
 
     except Exception as e:
 
-        print("GAN Generation Error:", e)
+        print(
+            "GAN Generation Error:",
+            flush=True
+        )
+
+        traceback.print_exc()
 
         return jsonify({
+
             'error': str(e)
+
         }), 500
 
 
@@ -562,7 +657,7 @@ def generate():
 
 if __name__ == '__main__':
 
-    print("\n" + "="*50)
+    print("\n" + "=" * 50)
 
     print("Starting Flask Server...")
 
@@ -571,6 +666,6 @@ if __name__ == '__main__':
         "http://127.0.0.1:5000"
     )
 
-    print("="*50 + "\n")
+    print("=" * 50 + "\n")
 
     app.run(debug=True)
