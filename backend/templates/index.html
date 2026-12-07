@@ -1,25 +1,35 @@
 <!DOCTYPE html>
 <html>
 <head>
-    <title>GAN-Based Crop Disease Detection Using Leaf Images</title>
+    <title>Deep Learning Approach for Crop Disease Classification from Leaf Images Using Generative Adversarial Networks</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
+
 <body>
 
 <div class="container">
-    <h1>🍅 GAN-Based Crop Disease Detection Using Leaf Images</h1>
 
+    <h1>Deep Learning Approach for Crop Disease Classification from Leaf Images Using Generative Adversarial Networks</h1>
+
+    <!-- FILE INPUT -->
     <input type="file" id="imageInput">
+
+    <!-- DETECT BUTTON -->
     <button onclick="detectDisease()">Detect Disease</button>
 
-    <div id="result"></div>
+    <!-- RESULT -->
+    <div id="result" style="margin-top:20px;"></div>
 
     <hr>
 
+    <!-- GAN SECTION -->
     <h2>🧠 Generate Synthetic Image</h2>
+
     <button onclick="generateImage()">Generate Image</button>
 
-    <div id="ganResult"></div>
+    <!-- GENERATED IMAGE -->
+    <div id="ganResult" style="margin-top:20px;"></div>
+
 </div>
 
 <script src="{{ url_for('static', filename='script.js') }}"></script>

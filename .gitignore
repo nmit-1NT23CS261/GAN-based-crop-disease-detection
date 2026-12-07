@@ -4,3 +4,15 @@ __pycache__/
 .idea/
 *.log
 outputs/
+# Dataset images
+dataset/
+Dataset/
+
+# GAN generated images
+backend/static/generated/*.png
+
+# Trained model weights (stored on Hugging Face)
+*.pt
+
+# Python virtual environment
+.venv/
