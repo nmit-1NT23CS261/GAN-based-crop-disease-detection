@@ -6,6 +6,8 @@ from PIL import Image
 import os
 import uuid
 import json
+import gc
+
 from huggingface_hub import hf_hub_download
 
 app = Flask(__name__)
@@ -79,6 +81,7 @@ class CNN(nn.Module):
 
         return x
 
+
 # =========================================================
 # OLD GAN GENERATOR (64x64)
 # =========================================================
@@ -132,8 +135,9 @@ class OldGenerator(nn.Module):
 
         return self.main(x)
 
+
 # =========================================================
-# NEW GAN GENERATOR
+# NEW GAN GENERATOR (128x128)
 # =========================================================
 
 class NewGenerator(nn.Module):
@@ -185,6 +189,7 @@ class NewGenerator(nn.Module):
 
         return self.main(x)
 
+
 # ================= IMAGE TRANSFORM =================
 
 transform = transforms.Compose([
@@ -198,6 +203,7 @@ transform = transforms.Compose([
         (0.5, 0.5, 0.5)
     )
 ])
+
 
 # ================= PROJECT PATHS =================
 
@@ -213,6 +219,7 @@ model_folder = os.path.join(
 )
 
 print(f"Looking for models in: {model_folder}")
+
 
 # ================= DOWNLOAD MODELS FROM HUGGING FACE =================
 
@@ -230,6 +237,7 @@ model_files = [
 ]
 
 for filename in model_files:
+
     print(f"Downloading {filename} from Hugging Face...")
 
     hf_hub_download(
@@ -239,6 +247,7 @@ for filename in model_files:
     )
 
 print("All model files downloaded successfully!")
+
 
 # ================= LOAD CLASS NAMES =================
 
@@ -256,6 +265,7 @@ class_names = {
 }
 
 print("Class Names Loaded Successfully!")
+
 
 # ================= LOAD CNN MODEL =================
 
@@ -277,9 +287,8 @@ cnn_model.eval()
 
 print("CNN Model Loaded Successfully!")
 
-# ================= LOAD GAN MODELS =================
 
-gan_models = {}
+# ================= LAZY LOAD GAN MODELS =================
 
 gan_files = {
 
@@ -299,21 +308,86 @@ gan_files = {
         "tomato_leaf_mold_gan.pt"
 }
 
-for disease, filename in gan_files.items():
+gan_model = None
+
+loaded_gan_disease = None
+
+
+def load_gan_model(disease):
+
+    global gan_model, loaded_gan_disease
+
+    if disease not in gan_files:
+
+        raise ValueError(
+            f"No GAN model available for {disease}"
+        )
+
+    # Reuse the currently loaded model
+    if gan_model is not None and loaded_gan_disease == disease:
+
+        return gan_model
+
+    # Release previous GAN model
+    if gan_model is not None:
+
+        del gan_model
+
+        gan_model = None
+
+        loaded_gan_disease = None
+
+        gc.collect()
+
+        if torch.cuda.is_available():
+
+            torch.cuda.empty_cache()
 
     gan_path = os.path.join(
         model_folder,
-        filename
+        gan_files[disease]
     )
 
-    if os.path.exists(gan_path):
+    if not os.path.exists(gan_path):
 
-        loaded = False
+        raise FileNotFoundError(
+            f"GAN file not found: {gan_path}"
+        )
 
-        # TRY NEW GENERATOR
+    # Try NEW GENERATOR
+    try:
+
+        model = NewGenerator().to(device)
+
+        model.load_state_dict(
+            torch.load(
+                gan_path,
+                map_location=device
+            )
+        )
+
+        print(f"Loaded NEW GAN for {disease}")
+
+    except Exception as new_error:
+
         try:
 
-            model = NewGenerator().to(device)
+            del model
+
+        except UnboundLocalError:
+
+            pass
+
+        gc.collect()
+
+        if torch.cuda.is_available():
+
+            torch.cuda.empty_cache()
+
+        # Try OLD GENERATOR
+        try:
+
+            model = OldGenerator().to(device)
 
             model.load_state_dict(
                 torch.load(
@@ -322,48 +396,24 @@ for disease, filename in gan_files.items():
                 )
             )
 
-            model.eval()
+            print(f"Loaded OLD GAN for {disease}")
 
-            gan_models[disease] = model
+        except Exception as old_error:
 
-            loaded = True
+            raise RuntimeError(
+                f"Could not load GAN for {disease}. "
+                f"NewGenerator: {new_error}. "
+                f"OldGenerator: {old_error}"
+            )
 
-            print(f"Loaded NEW GAN for {disease}")
+    model.eval()
 
-        except:
+    gan_model = model
 
-            pass
+    loaded_gan_disease = disease
 
-        # TRY OLD GENERATOR
-        if not loaded:
+    return gan_model
 
-            try:
-
-                model = OldGenerator().to(device)
-
-                model.load_state_dict(
-                    torch.load(
-                        gan_path,
-                        map_location=device
-                    )
-                )
-
-                model.eval()
-
-                gan_models[disease] = model
-
-                loaded = True
-
-                print(f"Loaded OLD GAN for {disease}")
-
-            except Exception as e:
-
-                print(f"Could not load GAN for {disease}")
-                print(e)
-
-    else:
-
-        print(f"GAN FILE NOT FOUND: {filename}")
 
 # ================= HOME ROUTE =================
 
@@ -372,6 +422,7 @@ for disease, filename in gan_files.items():
 def home():
 
     return render_template('index.html')
+
 
 # ================= PREDICT ROUTE =================
 
@@ -435,6 +486,7 @@ def predict():
             'error': str(e)
         })
 
+
 # ================= GENERATE ROUTE =================
 
 @app.route('/generate', methods=['GET'])
@@ -449,57 +501,62 @@ def generate():
             'error': 'Predict disease first'
         })
 
-    if last_prediction not in gan_models:
+    try:
+
+        # Load only the GAN for the predicted disease
+        gan_model = load_gan_model(last_prediction)
+
+        with torch.no_grad():
+
+            noise = torch.randn(
+                1,
+                nz,
+                1,
+                1
+            ).to(device)
+
+            fake_image = gan_model(noise)
+
+            static_folder = os.path.join(
+                current_dir,
+                "static",
+                "generated"
+            )
+
+            os.makedirs(
+                static_folder,
+                exist_ok=True
+            )
+
+            filename = f"{uuid.uuid4().hex}.png"
+
+            filepath = os.path.join(
+                static_folder,
+                filename
+            )
+
+            web_path = (
+                f"/static/generated/{filename}"
+            )
+
+            vutils.save_image(
+                fake_image,
+                filepath,
+                normalize=True
+            )
 
         return jsonify({
-            'error':
-            f'No GAN model for {last_prediction}'
+            'generated_image': web_path
         })
 
-    gan_model = gan_models[last_prediction]
+    except Exception as e:
 
-    with torch.no_grad():
+        print("GAN Generation Error:", e)
 
-        noise = torch.randn(
-            1,
-            nz,
-            1,
-            1
-        ).to(device)
+        return jsonify({
+            'error': str(e)
+        }), 500
 
-        fake_image = gan_model(noise)
-
-        static_folder = os.path.join(
-            current_dir,
-            "static",
-            "generated"
-        )
-
-        os.makedirs(
-            static_folder,
-            exist_ok=True
-        )
-
-        filename = f"{uuid.uuid4().hex}.png"
-
-        filepath = os.path.join(
-            static_folder,
-            filename
-        )
-
-        web_path = (
-            f"/static/generated/{filename}"
-        )
-
-        vutils.save_image(
-            fake_image,
-            filepath,
-            normalize=True
-        )
-
-    return jsonify({
-        'generated_image': web_path
-    })
 
 # ================= RUN APP =================
 
