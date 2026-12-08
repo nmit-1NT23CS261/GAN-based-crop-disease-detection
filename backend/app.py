@@ -10,6 +10,8 @@ import gc
 import traceback
 
 from huggingface_hub import hf_hub_download
+
+
 # ================= CPU OPTIMIZATION =================
 
 torch.set_num_threads(1)
@@ -18,11 +20,11 @@ torch.set_num_interop_threads(1)
 print("PyTorch CPU threads optimized", flush=True)
 
 
+# ================= FLASK APP =================
+
 app = Flask(__name__)
 
-# ================= UPLOAD SETTINGS =================
-
-app.config['MAX_CONTENT_LENGTH'] = 15 * 1024 * 1024  # 15 MB
+app.config['MAX_CONTENT_LENGTH'] = 15 * 1024 * 1024
 
 
 # ================= DEVICE =================
@@ -34,7 +36,7 @@ device = torch.device(
 print("Using device:", device, flush=True)
 
 
-# ================= STORE LAST PREDICTION =================
+# ================= LAST PREDICTION =================
 
 last_prediction = None
 
@@ -98,9 +100,7 @@ class CNN(nn.Module):
         return x
 
 
-# =========================================================
-# OLD GAN GENERATOR (64x64)
-# =========================================================
+# ================= OLD GAN GENERATOR (64x64) =================
 
 class OldGenerator(nn.Module):
 
@@ -152,9 +152,7 @@ class OldGenerator(nn.Module):
         return self.main(x)
 
 
-# =========================================================
-# NEW GAN GENERATOR (128x128)
-# =========================================================
+# ================= NEW GAN GENERATOR (128x128) =================
 
 class NewGenerator(nn.Module):
 
@@ -234,44 +232,30 @@ model_folder = os.path.join(
     "model"
 )
 
+os.makedirs(model_folder, exist_ok=True)
+
 print(
     f"Looking for models in: {model_folder}",
     flush=True
 )
 
 
-# ================= DOWNLOAD MODELS FROM HUGGING FACE =================
+# ================= HUGGING FACE SETTINGS =================
 
 HF_REPO_ID = "Vinay-21092004/gan-crop-disease-models"
 
-os.makedirs(model_folder, exist_ok=True)
 
-model_files = [
-    "saved_model.pt",
-    "arecanut_bud_borer_gan.pt",
-    "arecanut_yellow_leaf_gan.pt",
-    "tomato_bacterial_spot_gan.pt",
-    "tomato_late_blight_gan.pt",
-    "tomato_leaf_mold_gan.pt"
-]
+# ================= DOWNLOAD CNN MODEL =================
 
-for filename in model_files:
+print("Downloading CNN model...", flush=True)
 
-    print(
-        f"Downloading {filename} from Hugging Face...",
-        flush=True
-    )
-
-    hf_hub_download(
-        repo_id=HF_REPO_ID,
-        filename=filename,
-        local_dir=model_folder
-    )
-
-print(
-    "All model files downloaded successfully!",
-    flush=True
+cnn_model_path = hf_hub_download(
+    repo_id=HF_REPO_ID,
+    filename="saved_model.pt",
+    local_dir=model_folder
 )
+
+print("CNN model downloaded successfully!", flush=True)
 
 
 # ================= LOAD CLASS NAMES =================
@@ -289,18 +273,10 @@ class_names = {
     int(k): v for k, v in class_names.items()
 }
 
-print(
-    "Class Names Loaded Successfully!",
-    flush=True
-)
+print("Class Names Loaded Successfully!", flush=True)
 
 
 # ================= LOAD CNN MODEL =================
-
-cnn_model_path = os.path.join(
-    model_folder,
-    "saved_model.pt"
-)
 
 cnn_model = CNN(num_classes=5).to(device)
 
@@ -313,13 +289,10 @@ cnn_model.load_state_dict(
 
 cnn_model.eval()
 
-print(
-    "CNN Model Loaded Successfully!",
-    flush=True
-)
+print("CNN Model Loaded Successfully!", flush=True)
 
 
-# ================= LAZY LOAD GAN MODELS =================
+# ================= GAN MODEL FILES =================
 
 gan_files = {
 
@@ -339,10 +312,15 @@ gan_files = {
         "tomato_leaf_mold_gan.pt"
 }
 
+
+# ================= LAZY GAN VARIABLES =================
+
 gan_model = None
 
 loaded_gan_disease = None
 
+
+# ================= LOAD GAN MODEL =================
 
 def load_gan_model(disease):
 
@@ -354,7 +332,7 @@ def load_gan_model(disease):
             f"No GAN model available for {disease}"
         )
 
-    # Reuse the currently loaded model
+    # Reuse already loaded GAN
     if (
         gan_model is not None
         and loaded_gan_disease == disease
@@ -362,33 +340,48 @@ def load_gan_model(disease):
 
         return gan_model
 
-    # Release previous GAN model
+    # Release previous GAN
     if gan_model is not None:
 
         del gan_model
 
         gan_model = None
-
         loaded_gan_disease = None
 
         gc.collect()
 
         if torch.cuda.is_available():
-
             torch.cuda.empty_cache()
+
+    # Download GAN only when required
+    gan_filename = gan_files[disease]
 
     gan_path = os.path.join(
         model_folder,
-        gan_files[disease]
+        gan_filename
     )
 
     if not os.path.exists(gan_path):
 
-        raise FileNotFoundError(
-            f"GAN file not found: {gan_path}"
+        print(
+            f"Downloading GAN model for {disease}...",
+            flush=True
         )
 
-    # Try NEW GENERATOR
+        gan_path = hf_hub_download(
+            repo_id=HF_REPO_ID,
+            filename=gan_filename,
+            local_dir=model_folder
+        )
+
+        print(
+            f"GAN model downloaded: {disease}",
+            flush=True
+        )
+
+    # Try NEW generator
+    model = None
+
     try:
 
         model = NewGenerator().to(device)
@@ -407,21 +400,17 @@ def load_gan_model(disease):
 
     except Exception as new_error:
 
-        try:
-
+        if model is not None:
             del model
 
-        except UnboundLocalError:
-
-            pass
+        model = None
 
         gc.collect()
 
         if torch.cuda.is_available():
-
             torch.cuda.empty_cache()
 
-        # Try OLD GENERATOR
+        # Try OLD generator
         try:
 
             model = OldGenerator().to(device)
@@ -439,6 +428,14 @@ def load_gan_model(disease):
             )
 
         except Exception as old_error:
+
+            if model is not None:
+                del model
+
+            gc.collect()
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
             raise RuntimeError(
                 f"Could not load GAN for {disease}. "
@@ -484,14 +481,13 @@ def predict():
             'error': 'Please select an image'
         }), 400
 
+    image_tensor = None
+    image = None
+
     try:
 
-        print(
-            "Prediction request received",
-            flush=True
-        )
+        print("Prediction request received", flush=True)
 
-        # Read and validate uploaded image
         image = Image.open(file.stream)
 
         image.load()
@@ -503,12 +499,11 @@ def predict():
             flush=True
         )
 
-        # Preprocess image
-        image_tensor = transform(image)\
-            .unsqueeze(0)\
-            .to(device)
+        image_tensor = transform(image).unsqueeze(0).to(device)
 
-        # Perform CNN prediction
+        image.close()
+        image = None
+
         with torch.inference_mode():
 
             output = cnn_model(image_tensor)
@@ -523,14 +518,12 @@ def predict():
                 1
             )
 
-        prediction = class_names[
-            predicted.item()
-        ]
+            prediction = class_names[predicted.item()]
 
-        confidence_score = round(
-            confidence.item() * 100,
-            2
-        )
+            confidence_score = round(
+                confidence.item() * 100,
+                2
+            )
 
         last_prediction = prediction
 
@@ -550,19 +543,23 @@ def predict():
 
     except Exception as e:
 
-        print(
-            "PREDICTION ERROR:",
-            str(e),
-            flush=True
-        )
+        print("PREDICTION ERROR:", str(e), flush=True)
 
         traceback.print_exc()
 
         return jsonify({
-
             'error': str(e)
-
         }), 500
+
+    finally:
+
+        if image is not None:
+            image.close()
+
+        if image_tensor is not None:
+            del image_tensor
+
+        gc.collect()
 
 
 # ================= UPLOAD SIZE ERROR HANDLER =================
@@ -588,26 +585,34 @@ def generate():
     if last_prediction is None:
 
         return jsonify({
-
             'error': 'Predict disease first'
+        }), 400
 
-        })
+    noise = None
+    fake_image = None
 
     try:
 
-        # Load only the GAN for the predicted disease
-        gan_model = load_gan_model(last_prediction)
+        disease = last_prediction
 
-        with torch.no_grad():
+        print(
+            f"Generating image for: {disease}",
+            flush=True
+        )
+
+        generator = load_gan_model(disease)
+
+        with torch.inference_mode():
 
             noise = torch.randn(
                 1,
                 nz,
                 1,
-                1
-            ).to(device)
+                1,
+                device=device
+            )
 
-            fake_image = gan_model(noise)
+            fake_image = generator(noise)
 
             static_folder = os.path.join(
                 current_dir,
@@ -627,9 +632,7 @@ def generate():
                 filename
             )
 
-            web_path = (
-                f"/static/generated/{filename}"
-            )
+            web_path = f"/static/generated/{filename}"
 
             vutils.save_image(
                 fake_image,
@@ -637,26 +640,34 @@ def generate():
                 normalize=True
             )
 
+        print(
+            f"GAN image generated successfully: {filename}",
+            flush=True
+        )
+
         return jsonify({
-
             'generated_image': web_path
-
-        })
+        }), 200
 
     except Exception as e:
 
-        print(
-            "GAN Generation Error:",
-            flush=True
-        )
+        print("GAN Generation Error:", str(e), flush=True)
 
         traceback.print_exc()
 
         return jsonify({
-
             'error': str(e)
-
         }), 500
+
+    finally:
+
+        if noise is not None:
+            del noise
+
+        if fake_image is not None:
+            del fake_image
+
+        gc.collect()
 
 
 # ================= RUN APP =================
@@ -667,11 +678,11 @@ if __name__ == '__main__':
 
     print("Starting Flask Server...")
 
-    print(
-        "Open Browser: "
-        "http://127.0.0.1:5000"
-    )
+    print("Open Browser: http://127.0.0.1:5000")
 
     print("=" * 50 + "\n")
 
-    app.run(debug=True)
+    app.run(
+        debug=True,
+        use_reloader=False
+    )
