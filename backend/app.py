@@ -358,7 +358,7 @@ def generate():
                 "disease": disease
             },
 
-            timeout=120
+            timeout=300
         )
 
         try:
