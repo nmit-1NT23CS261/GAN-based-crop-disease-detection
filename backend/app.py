@@ -581,6 +581,8 @@ def file_too_large(error):
 def generate():
 
     global last_prediction
+    global gan_model
+    global loaded_gan_disease
 
     if last_prediction is None:
 
@@ -590,6 +592,7 @@ def generate():
 
     noise = None
     fake_image = None
+    generator = None
 
     try:
 
@@ -661,13 +664,25 @@ def generate():
 
     finally:
 
-        if noise is not None:
-            del noise
+       if noise is not None:
+           del noise
 
-        if fake_image is not None:
-            del fake_image
+       if fake_image is not None:
+           del fake_image
 
-        gc.collect()
+       if generator is not None:
+           del generator
+
+       if gan_model is not None:
+           del gan_model
+
+       gan_model = None
+       loaded_gan_disease = None
+
+       gc.collect()
+
+       if torch.cuda.is_available():
+           torch.cuda.empty_cache()
 
 
 # ================= RUN APP =================
