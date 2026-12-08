@@ -1,13 +1,14 @@
 from flask import Flask, render_template, request, jsonify
 import torch
 import torch.nn as nn
-from torchvision import transforms, utils as vutils
+from torchvision import transforms
 from PIL import Image
 import os
-import uuid
 import json
 import gc
 import traceback
+import requests
+import psutil
 
 from huggingface_hub import hf_hub_download
 
@@ -36,15 +37,14 @@ device = torch.device(
 print("Using device:", device, flush=True)
 
 
+# ================= GAN SERVICE URL =================
+
+GAN_SERVICE_URL = "https://crop-disease-gan-service.onrender.com"
+
+
 # ================= LAST PREDICTION =================
 
 last_prediction = None
-
-
-# ================= GAN SETTINGS =================
-
-nz = 100
-ngf = 64
 
 
 # ================= CNN CLASSIFIER =================
@@ -98,110 +98,6 @@ class CNN(nn.Module):
         x = self.fc(x)
 
         return x
-
-
-# ================= OLD GAN GENERATOR (64x64) =================
-
-class OldGenerator(nn.Module):
-
-    def __init__(self):
-
-        super().__init__()
-
-        self.main = nn.Sequential(
-
-            nn.ConvTranspose2d(
-                nz, 1024, 4, 1, 0, bias=False
-            ),
-            nn.BatchNorm2d(1024),
-            nn.ReLU(True),
-
-            nn.ConvTranspose2d(
-                1024, 512, 4, 2, 1, bias=False
-            ),
-            nn.BatchNorm2d(512),
-            nn.ReLU(True),
-
-            nn.ConvTranspose2d(
-                512, 256, 4, 2, 1, bias=False
-            ),
-            nn.BatchNorm2d(256),
-            nn.ReLU(True),
-
-            nn.ConvTranspose2d(
-                256, 128, 4, 2, 1, bias=False
-            ),
-            nn.BatchNorm2d(128),
-            nn.ReLU(True),
-
-            nn.ConvTranspose2d(
-                128, 64, 4, 2, 1, bias=False
-            ),
-            nn.BatchNorm2d(64),
-            nn.ReLU(True),
-
-            nn.ConvTranspose2d(
-                64, 3, 4, 2, 1, bias=False
-            ),
-
-            nn.Tanh()
-        )
-
-    def forward(self, x):
-
-        return self.main(x)
-
-
-# ================= NEW GAN GENERATOR (128x128) =================
-
-class NewGenerator(nn.Module):
-
-    def __init__(self):
-
-        super().__init__()
-
-        self.main = nn.Sequential(
-
-            nn.ConvTranspose2d(
-                nz, ngf * 16, 4, 1, 0, bias=False
-            ),
-            nn.BatchNorm2d(ngf * 16),
-            nn.ReLU(True),
-
-            nn.ConvTranspose2d(
-                ngf * 16, ngf * 8, 4, 2, 1, bias=False
-            ),
-            nn.BatchNorm2d(ngf * 8),
-            nn.ReLU(True),
-
-            nn.ConvTranspose2d(
-                ngf * 8, ngf * 4, 4, 2, 1, bias=False
-            ),
-            nn.BatchNorm2d(ngf * 4),
-            nn.ReLU(True),
-
-            nn.ConvTranspose2d(
-                ngf * 4, ngf * 2, 4, 2, 1, bias=False
-            ),
-            nn.BatchNorm2d(ngf * 2),
-            nn.ReLU(True),
-
-            nn.ConvTranspose2d(
-                ngf * 2, ngf, 4, 2, 1, bias=False
-            ),
-            nn.BatchNorm2d(ngf),
-            nn.ReLU(True),
-
-            nn.ConvTranspose2d(
-                ngf, 3, 4, 2, 1, bias=False
-            ),
-
-            nn.Tanh()
-        )
-
-    def forward(self, x):
-
-        return self.main(x)
 
 
 # ================= IMAGE TRANSFORM =================
@@ -292,164 +188,15 @@ cnn_model.eval()
 print("CNN Model Loaded Successfully!", flush=True)
 
 
-# ================= GAN MODEL FILES =================
+# ================= MEMORY MONITORING =================
 
-gan_files = {
+process = psutil.Process(os.getpid())
 
-    "Arecanut Bud Borer":
-        "arecanut_bud_borer_gan.pt",
-
-    "Arecanut Yellow Leaf Disease":
-        "arecanut_yellow_leaf_gan.pt",
-
-    "Tomato Bacterial Spot":
-        "tomato_bacterial_spot_gan.pt",
-
-    "Tomato Late Blight":
-        "tomato_late_blight_gan.pt",
-
-    "Tomato Leaf Mold":
-        "tomato_leaf_mold_gan.pt"
-}
-
-
-# ================= LAZY GAN VARIABLES =================
-
-gan_model = None
-
-loaded_gan_disease = None
-
-
-# ================= LOAD GAN MODEL =================
-
-def load_gan_model(disease):
-
-    global gan_model, loaded_gan_disease
-
-    if disease not in gan_files:
-
-        raise ValueError(
-            f"No GAN model available for {disease}"
-        )
-
-    # Reuse already loaded GAN
-    if (
-        gan_model is not None
-        and loaded_gan_disease == disease
-    ):
-
-        return gan_model
-
-    # Release previous GAN
-    if gan_model is not None:
-
-        del gan_model
-
-        gan_model = None
-        loaded_gan_disease = None
-
-        gc.collect()
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
-    # Download GAN only when required
-    gan_filename = gan_files[disease]
-
-    gan_path = os.path.join(
-        model_folder,
-        gan_filename
-    )
-
-    if not os.path.exists(gan_path):
-
-        print(
-            f"Downloading GAN model for {disease}...",
-            flush=True
-        )
-
-        gan_path = hf_hub_download(
-            repo_id=HF_REPO_ID,
-            filename=gan_filename,
-            local_dir=model_folder
-        )
-
-        print(
-            f"GAN model downloaded: {disease}",
-            flush=True
-        )
-
-    # Try NEW generator
-    model = None
-
-    try:
-
-        model = NewGenerator().to(device)
-
-        model.load_state_dict(
-            torch.load(
-                gan_path,
-                map_location=device
-            )
-        )
-
-        print(
-            f"Loaded NEW GAN for {disease}",
-            flush=True
-        )
-
-    except Exception as new_error:
-
-        if model is not None:
-            del model
-
-        model = None
-
-        gc.collect()
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
-        # Try OLD generator
-        try:
-
-            model = OldGenerator().to(device)
-
-            model.load_state_dict(
-                torch.load(
-                    gan_path,
-                    map_location=device
-                )
-            )
-
-            print(
-                f"Loaded OLD GAN for {disease}",
-                flush=True
-            )
-
-        except Exception as old_error:
-
-            if model is not None:
-                del model
-
-            gc.collect()
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-
-            raise RuntimeError(
-                f"Could not load GAN for {disease}. "
-                f"NewGenerator: {new_error}. "
-                f"OldGenerator: {old_error}"
-            )
-
-    model.eval()
-
-    gan_model = model
-
-    loaded_gan_disease = disease
-
-    return gan_model
+print(
+    f"MEMORY AFTER CNN LOAD: "
+    f"{process.memory_info().rss / (1024 * 1024):.2f} MB",
+    flush=True
+)
 
 
 # ================= HOME ROUTE =================
@@ -525,6 +272,12 @@ def predict():
                 2
             )
 
+        print(
+            f"MEMORY DURING CNN PREDICTION: "
+            f"{process.memory_info().rss / (1024 * 1024):.2f} MB",
+            flush=True
+        )
+
         last_prediction = prediction
 
         print(
@@ -581,8 +334,6 @@ def file_too_large(error):
 def generate():
 
     global last_prediction
-    global gan_model
-    global loaded_gan_disease
 
     if last_prediction is None:
 
@@ -590,99 +341,84 @@ def generate():
             'error': 'Predict disease first'
         }), 400
 
-    noise = None
-    fake_image = None
-    generator = None
-
     try:
 
         disease = last_prediction
 
         print(
-            f"Generating image for: {disease}",
+            f"Sending disease to GAN service: {disease}",
             flush=True
         )
 
-        generator = load_gan_model(disease)
+        response = requests.post(
 
-        with torch.inference_mode():
+            f"{GAN_SERVICE_URL}/generate",
 
-            noise = torch.randn(
-                1,
-                nz,
-                1,
-                1,
-                device=device
+            json={
+                "disease": disease
+            },
+
+            timeout=120
+        )
+
+        try:
+
+            result = response.json()
+
+        except ValueError:
+
+            return jsonify({
+                'error': 'GAN service returned an invalid response'
+            }), 502
+
+        if response.status_code != 200:
+
+            print(
+                "GAN service error:",
+                result,
+                flush=True
             )
 
-            fake_image = generator(noise)
-
-            static_folder = os.path.join(
-                current_dir,
-                "static",
-                "generated"
-            )
-
-            os.makedirs(
-                static_folder,
-                exist_ok=True
-            )
-
-            filename = f"{uuid.uuid4().hex}.png"
-
-            filepath = os.path.join(
-                static_folder,
-                filename
-            )
-
-            web_path = f"/static/generated/{filename}"
-
-            vutils.save_image(
-                fake_image,
-                filepath,
-                normalize=True
-            )
+            return jsonify(result), response.status_code
 
         print(
-            f"GAN image generated successfully: {filename}",
+            "GAN image generated successfully by separate service",
+            flush=True
+        )
+
+        return jsonify(result), 200
+
+    except requests.exceptions.Timeout:
+
+        return jsonify({
+            'error': 'GAN service timed out. Please try again.'
+        }), 504
+
+    except requests.exceptions.RequestException as e:
+
+        print(
+            "GAN SERVICE CONNECTION ERROR:",
+            str(e),
             flush=True
         )
 
         return jsonify({
-            'generated_image': web_path
-        }), 200
+            'error': 'Could not connect to GAN service'
+        }), 502
 
     except Exception as e:
 
-        print("GAN Generation Error:", str(e), flush=True)
+        print(
+            "GENERATION ERROR:",
+            str(e),
+            flush=True
+        )
 
         traceback.print_exc()
 
         return jsonify({
             'error': str(e)
         }), 500
-
-    finally:
-
-       if noise is not None:
-           del noise
-
-       if fake_image is not None:
-           del fake_image
-
-       if generator is not None:
-           del generator
-
-       if gan_model is not None:
-           del gan_model
-
-       gan_model = None
-       loaded_gan_disease = None
-
-       gc.collect()
-
-       if torch.cuda.is_available():
-           torch.cuda.empty_cache()
 
 
 # ================= RUN APP =================
@@ -691,7 +427,7 @@ if __name__ == '__main__':
 
     print("\n" + "=" * 50)
 
-    print("Starting Flask Server...")
+    print("Starting Flask CNN Server...")
 
     print("Open Browser: http://127.0.0.1:5000")
 
